@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="referrer" content="no-referrer">
 <title>空闲时间收集 · 找大家都有空的时间</title>
-<script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@0.1.4-dev.ca27990.202610161713/lib/index.global.js"></script>
 <style>
   :root {
     --blue: #2563eb;
@@ -184,6 +183,7 @@
   .bp-track { flex: 1; min-width: 46px; position: relative; margin: 0 2px; border-radius: 6px;
     background: repeating-linear-gradient(to bottom, #eef2f7 0, #eef2f7 24px, #ffffff 24px, #ffffff 26px);
     touch-action: pan-y; }
+  .bp-unavailable { position:absolute; inset-inline:0; height:26px; cursor:not-allowed; background:repeating-linear-gradient(135deg,#d5dce6 0 3px,#edf0f5 3px 7px); }
   .bp-bar { position: absolute; left: 2px; right: 2px; background: var(--blue); border-radius: 6px;
     cursor: grab; box-shadow: 0 1px 4px rgba(30, 64, 175, .4); z-index: 2; touch-action: none; }
   .bp-bar.preview { background: rgba(37, 99, 235, .45); pointer-events: none; box-shadow: none; }
@@ -330,7 +330,7 @@
           <input type="text" id="p-name" maxlength="30" placeholder="你的姓名 *">
           <button class="btn" id="p-save">保存</button>
         </div>
-        <p class="hint" style="margin-bottom:10px">在日期轨道上<b>点空白处一下</b>（电脑端按住下拉）新建你的空闲段；拖条块移动、拖上下白边调整、点 × 删除。每天可分多段。手机端在空白处按住上下滑动是翻页。同一设备再次填写同名可<b>修改</b>原记录，不会重复计数。</p>
+        <p class="hint" style="margin-bottom:10px">斜纹时段不可选。在日期轨道上<b>点空白处一下</b>（电脑端按住下拉）新建你的空闲段；拖条块移动、拖上下白边调整、点 × 删除。每天可分多段。手机端在空白处按住上下滑动是翻页。同一设备再次填写同名可<b>修改</b>原记录，不会重复计数。</p>
         <div class="error-box" id="p-error"></div>
         <div class="success-box" id="p-success"></div>
         <div class="grid-wrap"><div class="time-grid" id="p-grid"></div></div>
@@ -393,32 +393,35 @@
         <div class="grid-wrap"><div class="time-grid" id="o-grid"></div></div>
         <p class="hint" style="margin-top:8px;margin-bottom:12px">已选 <b id="o-count">0</b> 个时段格子。注意：缩小空闲范围不会删除参与者已填的格子，但热力图只统计组织者空闲范围内的时间段。</p>
         <button class="btn" id="o-save" style="width:100%">保存修改</button>
+        <button class="btn danger small" id="o-delete" style="margin-top:24px">删除整个活动</button>
       </div>
     </div>
   </div>
 
-  <div id="view-loading" class="loading">加载中…</div>
+  <div id="view-loading" class="loading" style="display:none">加载中…</div>
   <div id="view-error" class="loading" style="display:none"></div>
 </div>
 
 <div id="tooltip"></div>
 
 <script>
-/* ================= 云初始化 ================= */
-const PUBLIC_CONFIG = {
-  endpoint: "https://free-time-poll-70489.app.workbuddy.host",
-  oauthRelayBaseUrl: "https://www.workbuddy.cn/v2/as/genie-baas/oauth",
-  publishableKey: "wbpk_5B0xKNdLFXvF508n2PI3p7_ATmt9Fm41SE3AEvba9FHWkaLWWRglE3W"
-};
-const cloud = WorkBuddyCloud.createWorkBuddyCloud(PUBLIC_CONFIG);
+const API_BASE = 'https://arthur-free-time-poll-api.goldmanta8.chatgpt.site';
 
 async function rpc(name, params) {
-  const { data, error } = await cloud.database.rpc(name, params);
-  if (error) {
-    const msg = (error && (error.message || error.hint || error.details)) || '网络或服务异常，请稍后重试';
-    throw new Error(msg);
+  let response, data;
+  try {
+    response = await fetch(API_BASE + '/api/' + name, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+      credentials: 'omit',
+      cache: 'no-store'
+    });
+    data = await response.json();
+  } catch {
+    throw new Error('暂时无法连接活动服务，请检查网络后重试。');
   }
-  if (data && data.ok === false) throw new Error(data.error || '操作失败');
+  if (!response.ok || data?.ok !== true) throw new Error(data?.error || '操作失败，请稍后重试。');
   return data;
 }
 
@@ -428,7 +431,13 @@ function showErr(elId, msg) { const el = $(elId); el.textContent = msg; el.style
 function hideErr(elId) { $(elId).style.display = 'none'; }
 function showOk(elId, msg) { const el = $(elId); el.textContent = msg; el.style.display = 'block'; setTimeout(() => { el.style.display = 'none'; }, 4000); }
 function fmtMin(m) { return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
-function uuid() { return (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)); }
+function uuid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('');
+}
 function dateLabel(iso) {
   const d = new Date(iso + 'T00:00:00');
   const wk = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
@@ -457,11 +466,8 @@ const state = {
   sel: new Set(),      // 当前正在编辑的选中集合
   view: 'fill'
 };
-// 线上访问必须携带 sharecode 参数，生成任何链接时都要保留
-const SHARECODE = new URLSearchParams(location.search).get('sharecode') || '';
 function pageUrl(params) {
   const q = new URLSearchParams(params);
-  if (SHARECODE) q.set('sharecode', SHARECODE);
   return location.origin + location.pathname + '?' + q.toString();
 }
 
@@ -476,7 +482,8 @@ function renderBarPicker(wrapEl, ev, sel, opts) {
   const rows = gridRows(ev);
   const N = rows.length;
   const avail = opts.available || null;
-  const isAvail = (d, i) => !avail || avail.has(d * 1440 + rows[i].m);
+  const isAvail = (d, i) => !!rows[i] && (!avail || avail.has(d * 1440 + rows[i].m));
+  const canSelect = (d, a, b) => rows.slice(a, b + 1).every((_, i) => isAvail(d, a + i));
   wrapEl.innerHTML = '';
   const picker = document.createElement('div');
   picker.className = 'bar-picker';
@@ -510,6 +517,14 @@ function renderBarPicker(wrapEl, ev, sel, opts) {
     tr.className = 'bp-track';
     tr.dataset.d = d;
     tr.style.height = N * BP_ROW_H + 'px';
+    if (avail) rows.forEach((_, i) => {
+      if (isAvail(d, i)) return;
+      const mask = document.createElement('div');
+      mask.className = 'bp-unavailable';
+      mask.style.top = i * BP_ROW_H + 'px';
+      mask.title = '该时段不在候选范围内';
+      tr.appendChild(mask);
+    });
     body.appendChild(tr);
     tracks.push(tr);
   });
@@ -609,9 +624,9 @@ function renderBarPicker(wrapEl, ev, sel, opts) {
       drag.curA = a; drag.curB = b;
       paintPreview();
     } else if (drag.mode === 'rt') {
-      if (row <= drag.i1 && isAvail(d, row)) { drag.curA = row; paintPreview(); }
+      if (row <= drag.i1 && canSelect(d, row, drag.i1)) { drag.curA = row; paintPreview(); }
     } else if (drag.mode === 'rb') {
-      if (row >= drag.i0 && isAvail(d, row)) { drag.curB = row; paintPreview(); }
+      if (row >= drag.i0 && canSelect(d, drag.i0, row)) { drag.curB = row; paintPreview(); }
     } else if (drag.mode === 'move') {
       let a = drag.i0 + (row - drag.grab), b = drag.i1 + (row - drag.grab);
       if (a < 0) { b -= a; a = 0; }
@@ -732,8 +747,8 @@ function bindTooltip(cell, ev, heat, k) {
     const tt = $('tooltip');
     const orgOk = (ev.organizer_slots || []).includes(k);
     tt.innerHTML = `<div class="tt-title">${dateLabel(ev.dates[d])} ${fmtMin(m)}–${endTxt}</div>
-      <div>${orgOk ? `${cnt}/${heat.total} 人已填写人员有空` : '组织者无空（不可选）'}</div>` +
-      (names.length ? `<div class="tt-names">${names.map(n => `<span class="tt-name">${escapeHtml(n)}</span>`).join('')}</div>` : '');
+      <div>${orgOk ? `${cnt}/${heat.total} 名已填写者有空` : '组织者无空（不可选）'}</div>` +
+      (orgOk && names.length ? `<div class="tt-names">${names.map(n => `<span class="tt-name">${escapeHtml(n)}</span>`).join('')}</div>` : '');
     tt.style.display = 'block';
     const r = cell.getBoundingClientRect();
     let x = r.left + r.width / 2 - tt.offsetWidth / 2;
@@ -947,6 +962,8 @@ async function submitCreate() {
       if (i > 0 && p[0] < createPeriods[i - 1][1]) return showErr('c-error', `第${i + 1}节与上一节时间重叠`);
     }
     if (!ev.segments.length) return showErr('c-error', '请至少保留一节课');
+  } else if (ev.start_min >= ev.end_min || (ev.end_min - ev.start_min) % ev.granularity) {
+    return showErr('c-error', '请选择有效范围，每天的时长应为时间粒度的整数倍。');
   } else if (!(duration % ev.granularity === 0)) {
     return showErr('c-error', `活动时长需为 ${ev.granularity} 的倍数`);
   }
@@ -954,7 +971,7 @@ async function submitCreate() {
   const btn = $('c-submit');
   btn.disabled = true; btn.textContent = '创建中…';
   try {
-    const code = uuid().replace(/-/g, '').slice(0, 12);
+    const code = uuid().replace(/-/g, '');
     const manageToken = uuid();
     await rpc('create_event', {
       p_code: code, p_name: name, p_description: desc,
@@ -963,7 +980,6 @@ async function submitCreate() {
       p_organizer_slots: [...state.sel], p_manage_token: manageToken,
       p_segments: ev.segments
     });
-    localStorage.setItem('ftp_manage_' + code, manageToken);
     location.href = pageUrl({ e: code }) + '#m=' + encodeURIComponent(manageToken);
   } catch (err) {
     showErr('c-error', err.message);
@@ -984,16 +1000,15 @@ function loadEventView(code, manageToken) {
       const data = await rpc('get_event', { p_code: code });
       state.event = data.event;
       if (state.manageToken) {
-        try {
-          await rpc('update_event', { p_code: code, p_manage_token: state.manageToken, p_name: state.event.name, p_description: state.event.description, p_dates: state.event.dates, p_start_min: state.event.start_min, p_end_min: state.event.end_min, p_granularity: state.event.granularity, p_duration_min: state.event.duration_min, p_organizer_slots: state.event.organizer_slots, p_segments: state.event.segments || null });
-          state.isOrganizer = true;
-        } catch (_) { state.isOrganizer = false; state.manageToken = null; }
+        await rpc('verify_manager', { p_code: code, p_manage_token: manageToken });
+        state.isOrganizer = true;
+        localStorage.setItem('ftp_manage_' + code, manageToken);
       }
       await refreshResponses();
       $('view-loading').style.display = 'none';
       renderEventPage();
       if (new URLSearchParams(location.search).get('view') === 'results') switchTab('heat');
-      setInterval(refreshResponses, 30000); // 30 秒自动刷新结果
+      setInterval(() => refreshResponses(true), 30000);
     } catch (err) {
       $('view-loading').style.display = 'none';
       const ve = $('view-error');
@@ -1003,23 +1018,46 @@ function loadEventView(code, manageToken) {
   })();
 }
 
-async function refreshResponses() {
+let refreshSequence = 0;
+async function refreshResponses(checkSettings = false) {
   if (!state.event) return;
+  const sequence = ++refreshSequence;
   try {
-    const data = await rpc('get_responses', { p_code: state.event.code });
+    const params = { p_code: state.event.code };
+    const [data, settings] = await Promise.all([
+      rpc('get_responses', params),
+      checkSettings && !state.isOrganizer ? rpc('get_event', params) : null
+    ]);
+    if (sequence !== refreshSequence) return;
+    if (settings && JSON.stringify(settings.event) !== JSON.stringify(state.event)) {
+      Object.assign(state.event, settings.event);
+      refreshCandidateRange(state.event);
+    }
     hideErr('h-error');
     state.responses = data.responses || [];
     if (state.mode === 'event') { renderHeatmap(); renderRecList(); renderRespNames(); syncDeleteBtn(); }
-  } catch (_) { showErr('h-error', '回复更新失败，当前统计可能不完整，请稍后刷新。'); }
+  } catch (_) { if (sequence === refreshSequence) showErr('h-error', '回复更新失败，当前统计可能不完整，请稍后刷新。'); }
+}
+
+function refreshCandidateRange(ev) {
+  renderEventHeader(ev);
+  const available = new Set(ev.organizer_slots);
+  state.sel = new Set([...state.sel].filter(k => available.has(k)));
+  renderBarPicker($('p-grid'), ev, state.sel, { counterEl: $('p-count'), available });
+}
+
+function renderEventHeader(ev) {
+  $('e-title').textContent = ev.name;
+  $('e-desc').textContent = ev.description || '';
+  const unit = ev.segments ? '课程节次' : '每格 ' + ev.granularity + ' 分钟';
+  $('e-meta').textContent = '时长 ' + ev.duration_min + ' 分钟 · ' + unit + ' · 北京时间';
 }
 
 function renderEventPage() {
   state.mode = 'event';
   $('view-event').style.display = 'block';
   const ev = state.event;
-  $('e-title').textContent = ev.name;
-  $('e-desc').textContent = ev.description || '';
-  $('e-meta').textContent = `时长 ${ev.duration_min} 分钟 · 粒度 ${ev.granularity} 分钟 · 时间均为北京时间 · 组织者以外不可见管理入口`;
+  renderEventHeader(ev);
   if (state.isOrganizer) {
     setupManageUI();
   } else if (state.hasSavedManage) {
@@ -1061,15 +1099,14 @@ async function switchToManage() {
   const saved = localStorage.getItem('ftp_manage_' + ev.code);
   if (!saved) return;
   try {
-    // 用保存的口令做一次无副作用的校验
-    await rpc('update_event', { p_code: ev.code, p_manage_token: saved, p_name: ev.name, p_description: ev.description, p_dates: ev.dates, p_start_min: ev.start_min, p_end_min: ev.end_min, p_granularity: ev.granularity, p_duration_min: ev.duration_min, p_organizer_slots: ev.organizer_slots, p_segments: ev.segments || null });
+    await rpc('verify_manager', { p_code: ev.code, p_manage_token: saved });
     state.manageToken = saved;
     state.isOrganizer = true;
     $('org-banner').style.display = 'none';
     setupManageUI();
-  } catch (_) {
-    localStorage.removeItem('ftp_manage_' + ev.code);
-    $('org-banner').innerHTML = '本机保存的管理口令已失效，请通过带 &amp;m= 的管理链接进入。';
+    switchTab('org');
+  } catch (err) {
+    showErr('p-error', err.message);
   }
 }
 
@@ -1153,6 +1190,7 @@ function renderRecList() {
   const list = recommendWindows(ev, state.responses);
   const R = state.responses.length;
   const el = $('rec-list');
+  if (!R) { el.textContent = '收到回复后，这里会按能全程参加的人数推荐时间。'; return; }
   if (!list.length) { el.innerHTML = '<p class="empty-tip">组织者空闲范围内没有能容纳完整时长的连续时段。</p>'; return; }
   el.innerHTML = list.slice(0, 5).map((w, i) => {
     const d = Math.floor(w.start / 1440);
@@ -1163,7 +1201,7 @@ function renderRecList() {
     return `<div class="rec-item ${i === 0 ? 'best' : ''}">
       <div class="rec-title">${i === 0 ? '🏆 ' : ''}${dateLabel(ev.dates[d])} ${t1}–${endMin}
         <span class="badge grey">共 ${w.minutes} 分钟</span>
-        <span class="badge ${all ? 'green' : 'blue'}">${all ? '全员到齐' : '部分有空'}</span>
+        <span class="badge ${all ? 'green' : 'blue'}">${all ? '全员到齐' : w.full.length ? '部分有空' : '无人全程有空'}</span>
       </div>
       <div class="rec-sub">全程可参加 <b>${w.full.length}</b> / 已填写 ${R} 人：${fullNames}</div>
     </div>`;
@@ -1179,17 +1217,39 @@ function renderRespNames() {
 }
 
 /* ================= 组织者设置 ================= */
+async function deleteEvent() {
+  const ev = state.event;
+  if (!confirm('确定永久删除「' + ev.name + '」及全部参与者回复吗？所有分享链接将失效，删除后无法恢复。')) return;
+  const button = $('o-delete');
+  button.disabled = true;
+  try {
+    await rpc('delete_event', { p_code: ev.code, p_manage_token: state.manageToken });
+    localStorage.removeItem('ftp_manage_' + ev.code);
+    localStorage.removeItem('ftp_resp_' + ev.code);
+    location.replace(location.pathname);
+  } catch (err) {
+    showErr('o-error', err.message);
+    button.disabled = false;
+  }
+}
+
 function initOrgPanel() {
+  $('o-delete').addEventListener('click', deleteEvent);
   const ev = state.event;
   $('o-name').value = ev.name;
   $('o-desc').value = ev.description || '';
   const startSel = $('o-start'), endSel = $('o-end');
-  const fill = (sel, selVal) => {
-    sel.innerHTML = '';
-    for (let m = 0; m < 1440; m += 30) sel.insertAdjacentHTML('beforeend', `<option value="${m}" ${m === selVal ? 'selected' : ''}>${fmtMin(m)}</option>`);
-  };
-  fill(startSel, ev.start_min);
-  fill(endSel, Math.min(1440, ev.end_min));
+  for (const [select, value] of [[startSel, ev.start_min], [endSel, ev.end_min]]) {
+    const choices = new Set([value]);
+    if (!ev.segments) {
+      for (let m = 0; m <= 1440; m += 30) {
+        if (select === startSel ? m < 1440 : m > 0) choices.add(m);
+      }
+    }
+    for (const m of [...choices].sort((a, b) => a - b)) {
+      select.add(new Option(fmtMin(m), m, false, m === value));
+    }
+  }
   $('o-gran').value = String(ev.granularity);
   $('o-duration').value = ev.duration_min;
   // 课程节次模式：节次结构创建后不可改，仅可改空闲时段/名称/时长
@@ -1202,13 +1262,27 @@ function initOrgPanel() {
     $('o-grid').parentElement.insertBefore(note, $('o-grid'));
   }
   const organizerSelection = new Set(ev.organizer_slots || []);
-  renderBarPicker($('o-grid'), ev, organizerSelection, { counterEl: $('o-count') });
+  function redrawOrganizerGrid() {
+    const draft = { ...ev, start_min: Number(startSel.value), end_min: Number(endSel.value), granularity: Number($('o-gran').value) };
+    if (draft.start_min >= draft.end_min || (!draft.segments && (draft.end_min - draft.start_min) % draft.granularity)) {
+      $('o-grid').textContent = '请选择有效范围，每天的时长应为时间粒度的整数倍。';
+      $('o-save').disabled = true;
+      return;
+    }
+    $('o-save').disabled = false;
+    const minutes = new Set(gridRows(draft).map(row => row.m));
+    for (const k of organizerSelection) if (!minutes.has(k % 1440)) organizerSelection.delete(k);
+    renderBarPicker($('o-grid'), draft, organizerSelection, { counterEl: $('o-count') });
+  }
+  for (const input of [startSel, endSel, $('o-gran')]) input.addEventListener('change', redrawOrganizerGrid);
+  redrawOrganizerGrid();
   $('o-save').addEventListener('click', () => {
     hideErr('o-error');
     const duration = Number($('o-duration').value);
     const gran = Number($('o-gran').value);
     if (!(duration >= 15 && duration <= 1440)) return showErr('o-error', '活动时长需在 15–1440 分钟之间');
     if (!ev.segments && !(duration % gran === 0)) return showErr('o-error', `活动时长需为 ${gran} 的倍数`);
+    if (state.responses.length && gran !== ev.granularity) return showErr('o-error', '已有人填写，修改粒度会影响原有统计。请为新粒度另建活动。');
     if (organizerSelection.size === 0) return showErr('o-error', '请至少标记一个空闲时段');
     const btn = $('o-save');
     btn.disabled = true; btn.textContent = '保存中…';
@@ -1216,17 +1290,13 @@ function initOrgPanel() {
     rpc('update_event', {
       p_code: ev.code, p_manage_token: state.manageToken,
       p_name: $('o-name').value, p_description: $('o-desc').value,
-      p_dates: dates, p_start_min: Number(startSel.value), p_end_min: Number(endSel.value),
+      p_dates: dates, p_start_min: ev.segments ? ev.start_min : Number(startSel.value),
+      p_end_min: ev.segments ? ev.end_min : Number(endSel.value),
       p_granularity: gran, p_duration_min: duration, p_organizer_slots: [...organizerSelection],
       p_segments: ev.segments || null
-    }).then(() => {
-      Object.assign(ev, {
-        name: $('o-name').value.trim() || ev.name,
-        description: $('o-desc').value,
-        start_min: Number(startSel.value), end_min: Number(endSel.value),
-        granularity: gran, duration_min: duration, organizer_slots: [...organizerSelection]
-      });
-      $('e-title').textContent = ev.name;
+    }).then(data => {
+      Object.assign(ev, data.event);
+      refreshCandidateRange(ev);
       showOk('o-success', '✅ 设置已保存。');
       renderHeatmap(); renderRecList();
     }).catch(err => showErr('o-error', err.message))
@@ -1238,8 +1308,7 @@ function initOrgPanel() {
 (function boot() {
   const params = new URLSearchParams(location.search);
   const code = params.get('e');
-  const m = new URLSearchParams(location.hash.slice(1)).get('m') || params.get('m');
-  if (m) localStorage.setItem('ftp_manage_' + code, m);
+  const m = new URLSearchParams(location.hash.slice(1)).get('m');
   if (code) loadEventView(code, m);
   else initCreatePage();
 })();
